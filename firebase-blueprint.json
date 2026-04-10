@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "Patient": {
+      "title": "Patient",
+      "description": "Medical record for a patient",
+      "type": "object",
+      "properties": {
+        "nome": { "type": "string" },
+        "idade": { "type": "string" },
+        "genero": { "type": "string" },
+        "sangue": { "type": "string" },
+        "bairro": { "type": "string" },
+        "seguro": { "type": "string" },
+        "num_seg": { "type": "string" },
+        "email": { "type": "string" },
+        "num": { "type": "string" },
+        "alergia": { "type": "string" },
+        "diag": { "type": "string" },
+        "diagKey": { "type": "string" },
+        "obs": { "type": "string" },
+        "peso": { "type": "string" },
+        "altura": { "type": "string" },
+        "pa": { "type": "string" },
+        "fc": { "type": "number" },
+        "spo2": { "type": "number" },
+        "temp": { "type": "string" },
+        "tipo": { "type": "string" },
+        "status": { "type": "string" },
+        "consultas": { "type": "number" },
+        "ultima": { "type": "string" },
+        "proxima": { "type": "string" },
+        "initials": { "type": "string" },
+        "cor": { "type": "string" },
+        "avatar": { "type": "string" },
+        "files": { "type": "array" }
+      }
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Scheduled medical appointment",
+      "type": "object",
+      "properties": {
+        "patient": { "type": "string" },
+        "doctor": { "type": "string" },
+        "specialty": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "room": { "type": "string" },
+        "type": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string" },
+        "initials": { "type": "string" },
+        "cor": { "type": "string" }
+      }
+    },
+    "LabResult": {
+      "title": "Lab Result",
+      "description": "Laboratory test result",
+      "type": "object",
+      "properties": {
+        "patient": { "type": "string" },
+        "exam": { "type": "string" },
+        "date": { "type": "string" },
+        "status": { "type": "string" },
+        "urg": { "type": "string" },
+        "resultado": { "type": "object" },
+        "ref": { "type": "object" },
+        "alert": { "type": "boolean" }
+      }
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Medical prescription",
+      "type": "object",
+      "properties": {
+        "patient": { "type": "string" },
+        "med": { "type": "string" },
+        "dose": { "type": "string" },
+        "via": { "type": "string" },
+        "duracao": { "type": "string" },
+        "medico": { "type": "string" },
+        "data": { "type": "string" },
+        "status": { "type": "string" },
+        "renovavel": { "type": "boolean" }
+      }
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Financial invoice",
+      "type": "object",
+      "properties": {
+        "patient": { "type": "string" },
+        "date": { "type": "string" },
+        "total": { "type": "number" },
+        "pago": { "type": "number" },
+        "pendente": { "type": "number" },
+        "seguro": { "type": "string" },
+        "items": { "type": "array" },
+        "status": { "type": "string" }
+      }
+    },
+    "Bed": {
+      "title": "Bed",
+      "description": "Hospital bed status",
+      "type": "object",
+      "properties": {
+        "ward": { "type": "string" },
+        "patient": { "type": "string" },
+        "status": { "type": "string" },
+        "cor": { "type": "string" },
+        "diag": { "type": "string" },
+        "entrada": { "type": "string" },
+        "medico": { "type": "string" }
+      }
+    },
+    "Staff": {
+      "title": "Staff",
+      "description": "Clinic staff member",
+      "type": "object",
+      "properties": {
+        "nome": { "type": "string" },
+        "cargo": { "type": "string" },
+        "turno": { "type": "string" },
+        "folga": { "type": "string" },
+        "ferias": { "type": "string" },
+        "tel": { "type": "string" },
+        "status": { "type": "string" },
+        "initials": { "type": "string" },
+        "cor": { "type": "string" },
+        "nivel": { "type": "string" }
+      }
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Communication message",
+      "type": "object",
+      "properties": {
+        "from": { "type": "string" },
+        "msg": { "type": "string" },
+        "time": { "type": "string" },
+        "unread": { "type": "boolean" },
+        "type": { "type": "string" },
+        "channel": { "type": "string" },
+        "initials": { "type": "string" },
+        "cor": { "type": "string" }
+      }
+    },
+    "Surgery": {
+      "title": "Surgery",
+      "description": "Surgical procedure",
+      "type": "object",
+      "properties": {
+        "patient": { "type": "string" },
+        "proc": { "type": "string" },
+        "surgeon": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "sala": { "type": "string" },
+        "anest": { "type": "string" },
+        "duracao": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System notification",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "msg": { "type": "string" },
+        "time": { "type": "string" },
+        "read": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "patients": { "schema": "Patient", "description": "Collection of patients" },
+    "appointments": { "schema": "Appointment", "description": "Collection of appointments" },
+    "labResults": { "schema": "LabResult", "description": "Collection of laboratory results" },
+    "prescriptions": { "schema": "Prescription", "description": "Collection of prescriptions" },
+    "invoices": { "schema": "Invoice", "description": "Collection of invoices" },
+    "beds": { "schema": "Bed", "description": "Collection of beds" },
+    "staff": { "schema": "Staff", "description": "Collection of staff members" },
+    "messages": { "schema": "Message", "description": "Collection of messages" },
+    "surgeries": { "schema": "Surgery", "description": "Collection of surgeries" },
+    "notifications": { "schema": "Notification", "description": "Collection of notifications" }
+  }
+}
