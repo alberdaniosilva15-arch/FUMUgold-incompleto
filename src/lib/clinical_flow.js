@@ -94,11 +94,12 @@ export async function advanceFlow(flowId, options = {}) {
   const flow = flows[idx];
   const currentIdx = FLOW_ORDER.indexOf(flow.state);
 
-  const nextState = skipTo && FLOW_STATES[skipTo.toUpperCase()]
-    ? FLOW_STATES[skipTo.toUpperCase()]
-    : FLOW_ORDER[currentIdx + 1];
+  const target = skipTo?.toUpperCase();
+  const targetState = target ? FLOW_STATES[target] : null;
+  const targetIdx = targetState ? FLOW_ORDER.indexOf(targetState) : -1;
+  const nextState = (target && targetIdx > currentIdx) ? targetState : FLOW_ORDER[currentIdx + 1];
 
-  if (!nextState) throw new Error('Fluxo já concluído.');
+  if (!nextState) throw new Error('Estado inválido ou fluxo já concluído.');
 
   const updated = {
     ...flow,

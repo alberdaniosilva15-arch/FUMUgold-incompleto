@@ -19,7 +19,11 @@ export function withTenant(obj) {
   if (!obj || typeof obj !== 'object') return obj;
   const tid = _tenant();
   if (obj.clinic_id) return { ...obj };
-  return { ...obj, clinic_id: tid };
+  return {
+    ...obj,
+    clinic_id: tid,
+    data: { ...(obj.data || {}), clinic_id: tid }
+  };
 }
 
 export function resolvePatientIdByName(patients, name) {

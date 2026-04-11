@@ -4,7 +4,8 @@
 // Classifica, prioriza e escala urgências
 // Fluxo: n8n → Supabase → WhatsApp AI → resposta automática
 // ═══════════════════════════════════════════════════════════
-import { aiRouter, waReply }   from './ai_router.js';
+import { aiRouter }   from './ai_router.js';
+const waReply = (msg, ctx) => aiRouter.waReply(msg, ctx);
 import { logAction }           from './audit_log.js';
 import { getClinicMeta }       from './multi_clinic.js';
 import { fetchFromSupabase, patchSupabase } from '../supabase_sync.js';
@@ -91,7 +92,7 @@ export async function generateAutoReply(message, category, clientContext = {}) {
       ? `Cliente: ${clientContext.name}. Histórico: ${clientContext.totalMsgs || 0} mensagens.`
       : '';
 
-    const result = await waReply(message, contextStr);
+    const result = await (aiRouter?.waReply ? aiRouter.waReply(message, contextStr) : Promise.reject('waReply não inicializado'));
     return { text: result.content || result, method: 'ai', category };
   } catch {
     return {

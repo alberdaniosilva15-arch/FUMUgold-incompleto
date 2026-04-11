@@ -32,24 +32,6 @@ import {
   mapSupabaseUserToAppSession, signOutSupabase,
 } from './lib/supabase_auth.js';
 
-// ── React ─────────────────────────────────────────────────
-import React from 'react';
-import { createRoot } from 'react-dom/client';
-import FumuGold from './FumuGold_V3_ARIA_visual.jsx';
-import ErrorBoundary from './ErrorBoundary.jsx';
-
-// ── Serviços ──────────────────────────────────────────────
-import { startWhatsAppRealtime }                              from './lib/whatsapp_realtime.js';
-import { installBillingUI, exportInvoicePDF, exportAllPDF }  from './lib/billing_service.js';
-import { createInvoice, addPayment, getBillingStats, exportInvoiceXML, createFromFlow } from './lib/billing_advanced.js';
-import { createFlow, advanceFlow, getActiveFlows, getTodayStats } from './lib/clinical_flow.js';
-import { logAction, setCurrentUser, validateRLS, getLogs, clearOldLogs } from './lib/audit_log.js';
-import { addEvolution, getEvolutions, addVitalSigns, getEHRSummary, buildEHRContext } from './lib/ehr_service.js';
-import { calculate, checkInteractions, formatResult, getDrugList } from './lib/dosage_calculator.js';
-import { processIncoming, classify, suggestReply, saveWASettings } from './lib/whatsapp_ai.js';
-import { aiRouter, clinicalReason, quickReply, saveGroqKey } from './lib/ai_router.js';
-import { getClinicMeta, setClinicMeta } from './lib/multi_clinic.js';
-
 // ── Guard de autenticação ─────────────────────────────────
 async function initAuth(){
   const client=getSupabaseClient();
@@ -60,10 +42,30 @@ async function initAuth(){
   }
   const session=await getInitialSession();
   if(!session){window.location.replace('./login.html');return false;}
+  
+  // Busca clinic_id da tabela fg_user_profiles
+  let clinicId = null;
+  let userName = null;
+  try {
+    const { data: prof } = await client
+      .from('fg_user_profiles')
+      .select('nome, clinic_id')
+      .eq('id', session.user.id)
+      .single();
+    if (prof?.clinic_id) {
+      clinicId = prof.clinic_id;
+      localStorage.setItem('fg_clinic_id', clinicId);
+    }
+    userName = prof?.nome || session.user.email;
+  } catch (e) {
+    console.warn('[Auth] Profile não encontrado, usando fallback');
+    userName = session.user.email;
+  }
+  
   const app=mapSupabaseUserToAppSession(session);
   window.__fg_session=app;
-  if(app?.clinic_id)localStorage.setItem('fg_clinic_id',app.clinic_id);
-  setCurrentUser(app?.nome||app?.email||'?');
+  if(clinicId) localStorage.setItem('fg_clinic_id', clinicId);
+  setCurrentUser(userName || app?.nome || app?.email || '?');
   return true;
 }
 
@@ -95,6 +97,7 @@ if('serviceWorker' in navigator){
       try{migrateLocalData();}catch{}
       try{startWhatsAppRealtime();}catch(e){console.warn('[FG] WA:',e.message);}
       try{installBillingUI();}catch(e){console.warn('[FG] Billing:',e.message);}
+      window.addEventListener('beforeunload',()=>{window.installBillingUI?._cleanup?.();});
       try{clearOldLogs(30);}catch{}
       validateRLS().catch(()=>{});
 
@@ -125,7 +128,7 @@ if('serviceWorker' in navigator){
         ehr:{addEvolution,getEvolutions,addVitalSigns,getSummary:getEHRSummary,buildContext:buildEHRContext},
         dosage:{calculate,checkInteractions,format:formatResult,drugs:getDrugList},
         wa:{process:processIncoming,classify,suggest:suggestReply,saveSettings:saveWASettings},
-        ai:{router:aiRouter,clinical:clinicalReason,quick:quickReply,saveGroqKey,getMetrics:()=>aiRouter.getMetrics()},
+        ai:{router:aiRouter,clinical:clinicalReason,quick:quickReply,saveGroqKey,getMetrics:()=>aiRouter?.getMetrics?.()||{calls:0,errors:0}},
         audit:{log:logAction,getLogs,setUser:setCurrentUser,validateRLS},
         utils:{refresh:updateClinicSnapshot},
       };

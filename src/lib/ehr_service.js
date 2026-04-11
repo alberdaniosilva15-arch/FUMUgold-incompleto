@@ -203,7 +203,7 @@ export function getEHRSummary(patientId) {
   const record     = getPatientRecord(patientId);
 
   const lastVitals = vitals[vitals.length - 1] || null;
-  const lastEvol   = evolutions[0] || null;
+  const lastEvol   = Array.isArray(evolutions) ? (evolutions[0] ?? null) : null;
 
   return {
     patientId,

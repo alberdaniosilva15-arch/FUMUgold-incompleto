@@ -95,7 +95,12 @@ export function installARIABridge() {
     return _originalFetch(input, init, ...rest);
   };
 
-  setInterval(updateClinicSnapshot, 60000);
+  let _snapshotInterval = null;
+  if (_snapshotInterval) clearInterval(_snapshotInterval);
+  _snapshotInterval = setInterval(updateClinicSnapshot, 60000);
+  window.addEventListener('beforeunload', () => {
+    if (_snapshotInterval) clearInterval(_snapshotInterval);
+  });
   updateClinicSnapshot();
   console.info('[FumuGold] ARIA Bridge v2.1 activo — OR + Groq intercept');
 }

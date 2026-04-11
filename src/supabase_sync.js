@@ -142,7 +142,12 @@ export async function upsertSupabase(table, record) {
       },
       body: JSON.stringify(rows), signal: AbortSignal.timeout(10000),
     });
-    return res.ok || [200,201,204].includes(res.status);
+    try {
+      return res?.ok || [200,201,204].includes(res?.status);
+    } catch (e) {
+      console.error('[Sync] rede falhou', e);
+      return false;
+    }
   } catch (e) { console.warn('[SUPA upsert]', table, e.message); return false; }
 }
 
