@@ -1,19 +1,37 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+
+  server: {
+    port: 3000,
+    host: '0.0.0.0',
+    open: false,
+  },
+
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
-    target: 'esnext',
-    minify: 'esbuild',
-    sourcemap: false
+    sourcemap: false,
+    chunkSizeWarningLimit: 2000,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+          react: ['react', 'react-dom'],
+        },
+      },
+    },
   },
-  server: {
-    port: 3000
-  },
+
+  // Inclui three para pré-optimização (era exclude — causava lentidão)
   optimizeDeps: {
-    exclude: ['three']
-  }
-})
+    include: ['react', 'react-dom', 'three'],
+  },
+
+  define: {
+    __APP_VERSION__: JSON.stringify('3.2.0'),
+  },
+
+  publicDir: 'public',
+});

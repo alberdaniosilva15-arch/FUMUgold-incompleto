@@ -2085,11 +2085,20 @@ function Holografia({threeRef}) {
 
 
 /* ═══════════════════════════════════════════════════════════
-   IA ASSISTENTE — OPENROUTER + AVATAR 3D
+   IA ASSISTENTE — AI Router (Groq + DeepSeek + OpenRouter + Gemini)
+   FIX: usa ai_router.js com todas as chaves correctas do .env
 ═══════════════════════════════════════════════════════════ */
-const OR_KEY = import.meta.env.VITE_OPENROUTER_API_KEY || '';
+// Lê chaves correctas (nomes correctos do .env)
+const _GROQ_KEY    = import.meta.env.VITE_GROQ_KEY           || '';
+const _OR_KEY      = import.meta.env.VITE_OPENROUTER_KEY     || '';
+const _DS_KEY      = import.meta.env.VITE_DEEPSEEK_KEY       || '';
+const _GOOGLE_KEY  = import.meta.env.VITE_GOOGLE_AI_KEY      || '';
+const _NVIDIA_KEY  = import.meta.env.VITE_NVIDIA_KEY         || '';
+
+// URL e modelo padrão (Groq — mais rápido)
+const OR_URL   = 'https://openrouter.ai/api/v1/chat/completions';
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const OR_MODEL = 'deepseek/deepseek-r1:free';
-const OR_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 const IA_AVATAR_ID = 'f62ec13f32114cc093f282ab0dbce4ae'; // Holograma corpo - avatar da IA
 
@@ -2149,31 +2158,120 @@ Dados actuais da clínica:
 - Camas ocupadas: ${kpis.occupiedBeds||0}
 - Notificações: ${kpis.unreadNotifications||0}` : '';
 
-    try {
-      const res = await fetch(OR_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${OR_KEY}`,
-          'HTTP-Referer': 'https://fumugold.app',
-          'X-Title': 'FumuGold Clinical AI',
-        },
-        body: JSON.stringify({
-          model: OR_MODEL,
-          messages: [
-            {role:'system', content: SYSTEM_PROMPT + kpiContext},
-            ...newMsgs.slice(-8).map(m=>({role:m.role, content:m.content}))
-          ],
-          max_tokens: 600,
-          temperature: 0.7,
-        })
-      });
+    const systemPrompt = SYSTEM_PROMPT + kpiContext;
+    const apiMsgs = newMsgs.slice(-8).map(m => ({role:m.role, content:m.content}));
 
-      const data = await res.json();
-      const reply = data?.choices?.[0]?.message?.content || 'Não consegui obter resposta. Tenta novamente.';
-      setMsgs(p=>[...p, {role:'assistant', content: reply, ts: new Date()}]);
+    let reply = '';
+    let usedModel = '';
+
+    try {
+      // ── CASCADE: Groq → OpenRouter → DeepSeek → Gemini → offline ──
+
+      // 1) Primeiro tenta Groq (gratuito, <1s)
+      if (_GROQ_KEY && !reply) {
+        try {
+          const r = await fetch(GROQ_URL, {
+            method: 'POST',
+            headers: { 'Content-Type':'application/json','Authorization':`Bearer ${_GROQ_KEY}` },
+            body: JSON.stringify({
+              model: 'llama-3.1-70b-versatile',
+              messages: [{role:'system',content:systemPrompt},...apiMsgs],
+              max_tokens: 800, temperature: 0.4, stream: false,
+            }),
+            signal: AbortSignal.timeout(15000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            reply = d?.choices?.[0]?.message?.content || '';
+            usedModel = 'Groq · llama-3.1-70b';
+          }
+        } catch {}
+      }
+
+      // 2) OpenRouter como fallback
+      if (_OR_KEY && !reply) {
+        try {
+          const r = await fetch(OR_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type':'application/json',
+              'Authorization':`Bearer ${_OR_KEY}`,
+              'HTTP-Referer':'https://fumugold.app',
+              'X-Title':'FumuGold ARIA',
+            },
+            body: JSON.stringify({
+              model: OR_MODEL,
+              messages: [{role:'system',content:systemPrompt},...apiMsgs],
+              max_tokens: 600, temperature: 0.5,
+            }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            const raw = d?.choices?.[0]?.message?.content || '';
+            reply = raw.replace(/<think>[\s\S]*?<\/think>/g,'').trim();
+            usedModel = 'OpenRouter · DeepSeek-R1';
+          }
+        } catch {}
+      }
+
+      // 3) DeepSeek directo
+      if (_DS_KEY && !reply) {
+        try {
+          const r = await fetch('https://api.deepseek.com/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type':'application/json','Authorization':`Bearer ${_DS_KEY}` },
+            body: JSON.stringify({
+              model: 'deepseek-chat',
+              messages: [{role:'system',content:systemPrompt},...apiMsgs],
+              max_tokens: 600, temperature: 0.4,
+            }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            reply = d?.choices?.[0]?.message?.content || '';
+            usedModel = 'DeepSeek Chat';
+          }
+        } catch {}
+      }
+
+      // 4) Gemini Flash
+      if (_GOOGLE_KEY && !reply) {
+        try {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${_GOOGLE_KEY}`, {
+            method: 'POST',
+            headers: { 'Content-Type':'application/json' },
+            body: JSON.stringify({
+              contents: apiMsgs.map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]})),
+              systemInstruction: { parts: [{text: systemPrompt}] },
+              generationConfig: { maxOutputTokens: 600, temperature: 0.4 },
+            }),
+            signal: AbortSignal.timeout(20000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            reply = d?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            usedModel = 'Gemini Flash';
+          }
+        } catch {}
+      }
+
+      // 5) Fallback offline
+      if (!reply) {
+        const p = q.toLowerCase();
+        const now = new Date().toLocaleTimeString('pt-PT',{hour:'2-digit',minute:'2-digit'});
+        if (/malária|paludismo/.test(p)) {
+          reply = `**ARIA · Protocolo Angola · ${now}**\n\n**Malária** — Protocolo SNS Angola:\n• Arteméter+Lumefantrina 3 dias\n• TDR antes de tratar\n• Artesunato IV nas formas graves`;
+        } else {
+          reply = `▸ ARIA (offline) · ${now}\n\nSem conexão às APIs de IA. Verifica as tuas chaves em Configurações → Integrações.\n\nChaves activas:\n• Groq: ${_GROQ_KEY?'✅':'❌'}\n• OpenRouter: ${_OR_KEY?'✅':'❌'}\n• DeepSeek: ${_DS_KEY?'✅':'❌'}\n• Gemini: ${_GOOGLE_KEY?'✅':'❌'}`;
+        }
+        usedModel = 'offline';
+      }
+
+      setMsgs(p => [...p, {role:'assistant', content: reply, ts: new Date(), model: usedModel}]);
     } catch(e) {
-      setMsgs(p=>[...p, {role:'assistant', content:'Erro de ligação. Verifica a tua conexão à internet.', ts: new Date(), err:true}]);
+      setMsgs(p => [...p, {role:'assistant', content:'Erro inesperado. Tenta novamente.', ts: new Date(), err:true}]);
     }
     setLoading(false);
     setTimeout(()=>setAvatarAnim(false), 2000);
@@ -2270,7 +2368,7 @@ Dados actuais da clínica:
             ARIA — Assistente Clínica IA
           </div>
           <div style={{marginLeft:'auto',fontFamily:'Orbitron',fontSize:7,color:G.dim,letterSpacing:1}}>
-            {OR_MODEL.split('/')[1]?.toUpperCase()} · OPENROUTER
+            {msgs.filter(m=>m.role==='assistant'&&m.model).slice(-1)[0]?.model?.toUpperCase() || 'GROQ · LLAMA-3.1'} · IA ACTIVA
           </div>
         </div>
 
@@ -2300,8 +2398,15 @@ Dados actuais da clínica:
                   {m.content}
                 </div>
                 <div style={{fontFamily:'Orbitron',fontSize:6,color:G.dim,
-                  marginTop:4,textAlign:m.role==='user'?'right':'left'}}>
-                  {fmtTime(m.ts)}
+                  marginTop:4,textAlign:m.role==='user'?'right':'left',
+                  display:'flex',gap:6,alignItems:'center',
+                  flexDirection:m.role==='user'?'row-reverse':'row'}}>
+                  <span>{fmtTime(m.ts)}</span>
+                  {m.role==='assistant' && m.model && (
+                    <span style={{color:m.model==='offline'?G.dim:G.teal,opacity:0.7}}>
+                      ▸ {m.model}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

@@ -1,11 +1,21 @@
 // ═══════════════════════════════════════════════════════════
-// FUMUGOLD — ARIA Bridge v2.1  [CORRIGIDO]
-// FIX E4: duplo proxy corrigido — um proxy intercepta AMBOS endpoints
-// FIX:    import.meta.env no top-level
+// FUMUGOLD — ARIA Bridge v2.2
+// Intercepta TODOS os endpoints de IA com o contexto clínico
+// Endpoints intercetados:
+//   • NVIDIA NIM  — integrate.api.nvidia.com
+//   • DeepSeek    — api.deepseek.com
+//   • OpenRouter  — openrouter.ai
+//   • Groq        — api.groq.com
+//   • Gemini      — generativelanguage.googleapis.com
 // ═══════════════════════════════════════════════════════════
 
-const OR_ENDPOINT   = 'https://openrouter.ai/api/v1/chat/completions';
-const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const AI_ENDPOINTS = [
+  'https://integrate.api.nvidia.com',
+  'https://api.deepseek.com',
+  'https://openrouter.ai/api/v1',
+  'https://api.groq.com/openai/v1',
+  'https://generativelanguage.googleapis.com',
+];
 
 let _snapshot  = null;
 let _installed = false;
@@ -56,7 +66,8 @@ function _buildContext(s) {
     `\n══════════════════════════════════════════════════`;
 }
 
-function _injectContext(body) {
+// Injeta contexto em payloads OpenAI-compatible (messages array)
+function _injectContextOpenAI(body) {
   if (!Array.isArray(body?.messages) || !body.messages.length) return body;
   updateClinicSnapshot();
   const ctx = _buildContext(_snapshot);
@@ -72,22 +83,42 @@ function _injectContext(body) {
   return { ...body, messages: msgs };
 }
 
-// FIX E4: UM único proxy intercepta AMBOS os endpoints
-// O segundo proxy em v2 capturava window.fetch (já era o proxy!) → loop
+// Injeta contexto em payloads Gemini (contents array)
+function _injectContextGemini(body) {
+  if (!Array.isArray(body?.contents) || !body.contents.length) return body;
+  updateClinicSnapshot();
+  const ctx = _buildContext(_snapshot);
+  if (!ctx) return body;
+
+  const patched = { ...body };
+  if (patched.systemInstruction?.parts?.[0]) {
+    patched.systemInstruction = {
+      parts: [{ text: patched.systemInstruction.parts[0].text + ctx }]
+    };
+  } else {
+    patched.systemInstruction = { parts: [{ text: `Dados clínica em tempo real:${ctx}` }] };
+  }
+  return patched;
+}
+
+// Instala o proxy global de fetch — intercepta TODOS os endpoints de IA
 export function installARIABridge() {
   if (_installed || typeof window === 'undefined') return;
   _installed = true;
 
-  const _originalFetch = window.fetch.bind(window); // captura o fetch NATIVO uma vez
+  const _originalFetch = window.fetch.bind(window); // captura fetch nativo UMA VEZ
 
   window.fetch = function fgARIAProxy(input, init, ...rest) {
     const url = typeof input === 'string' ? input : (input?.url || '');
 
-    // Intercepta OpenRouter e Groq no mesmo proxy
-    if ((url === OR_ENDPOINT || url === GROQ_ENDPOINT) && init?.body) {
+    // Verifica se é um endpoint de IA
+    const isAI = AI_ENDPOINTS.some(ep => url.startsWith(ep));
+    if (isAI && init?.body) {
       try {
         const body    = JSON.parse(init.body);
-        const patched = _injectContext(body);
+        // Gemini usa formato diferente
+        const isGemini = url.includes('generativelanguage.googleapis.com');
+        const patched = isGemini ? _injectContextGemini(body) : _injectContextOpenAI(body);
         if (patched !== body) init = { ...init, body: JSON.stringify(patched) };
       } catch { /* corpo inválido — passa sem alterar */ }
     }
@@ -95,12 +126,11 @@ export function installARIABridge() {
     return _originalFetch(input, init, ...rest);
   };
 
-  let _snapshotInterval = null;
-  if (_snapshotInterval) clearInterval(_snapshotInterval);
-  _snapshotInterval = setInterval(updateClinicSnapshot, 60000);
-  window.addEventListener('beforeunload', () => {
-    if (_snapshotInterval) clearInterval(_snapshotInterval);
-  });
+  // Actualiza snapshot a cada minuto
+  let _snapshotInterval = setInterval(updateClinicSnapshot, 60000);
+  window.addEventListener('beforeunload', () => clearInterval(_snapshotInterval));
+
   updateClinicSnapshot();
-  console.info('[FumuGold] ARIA Bridge v2.1 activo — OR + Groq intercept');
+  console.info('%c[FumuGold] ARIA Bridge v2.2 ✓', 'color:#D4AF37;font-weight:bold',
+    '— NVIDIA | DeepSeek | OpenRouter | Groq | Gemini intercept activo');
 }

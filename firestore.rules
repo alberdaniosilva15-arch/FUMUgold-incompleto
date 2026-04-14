@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers de contexto ──────────────────────────────────────────────
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    // Procura perfil em /users/{uid}; se não existir, tenta /staff/{uid}
+    function userData() {
+      return !autenticado() ? null
+        : exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : (exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+              ? get(/databases/$(database)/documents/staff/$(request.auth.uid)).data
+              : null);
+    }
+
+    function perfil() {
+      return userData() == null ? null
+        : (userData().perfil != null ? userData().perfil
+          : (userData().nivel != null ? userData().nivel : null)); // compatibilidade com nível antigo
+    }
+
+    function temPerfil(perfis) {
+      return autenticado() && perfil() != null && perfis.hasAny([perfil()]);
+    }
+
+    // ── Regras de coleções ───────────────────────────────────────────────
+
+    // Utilizadores / Perfis
+    match /users/{uid} {
+      allow read:   if autenticado() && (request.auth.uid == uid || temPerfil(['admin', 'Super Admin']));
+      allow create: if temPerfil(['admin', 'Super Admin']);
+      allow update: if temPerfil(['admin', 'Super Admin']) || request.auth.uid == uid;
+      allow delete: if temPerfil(['admin', 'Super Admin']);
+    }
+
+    // Staff legado (mantém leitura mínima)
+    match /staff/{uid} {
+      allow read:   if autenticado() && (request.auth.uid == uid || temPerfil(['admin', 'Super Admin']));
+      allow create: if temPerfil(['admin', 'Super Admin']);
+      allow update: if temPerfil(['admin', 'Super Admin']) || request.auth.uid == uid;
+      allow delete: if temPerfil(['admin', 'Super Admin']);
+    }
+
+    // Pacientes (aliases PT/EN)
+    match /patients/{id} {
+      allow read:   if temPerfil(['medico','enfermagem','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+    match /pacientes/{id} {
+      allow read:   if temPerfil(['medico','enfermagem','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+
+    // Consultas / Agenda clínica
+    match /appointments/{id} {
+      allow read:   if temPerfil(['medico','enfermagem','admin','recepcao','Super Admin']);
+      allow write:  if temPerfil(['medico','recepcao','admin','Super Admin']);
+    }
+    match /consultas/{id} {
+      allow read:   if temPerfil(['medico','enfermagem','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+
+    // Triagem
+    match /triage/{id} {
+      allow read:   if temPerfil(['enfermagem','medico','admin','Super Admin']);
+      allow write:  if temPerfil(['enfermagem','medico','admin','Super Admin']);
+    }
+
+    // Internamento / leitos
+    match /beds/{id} {
+      allow read:   if temPerfil(['enfermagem','medico','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+    match /internamento/{id} {
+      allow read:   if temPerfil(['enfermagem','medico','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+
+    // Prescrições / Laboratório
+    match /prescriptions/{id} {
+      allow read:   if temPerfil(['enfermagem','medico','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+    match /labResults/{id} {
+      allow read:   if temPerfil(['enfermagem','medico','admin','Super Admin']);
+      allow write:  if temPerfil(['medico','admin','Super Admin']);
+    }
+
+    // Faturação (aliases PT/EN)
+    match /invoices/{id} {
+      allow read, write: if temPerfil(['faturacao','admin','Super Admin']);
+    }
+    match /faturas/{id} {
+      allow read, write: if temPerfil(['faturacao','admin','Super Admin']);
+    }
+
+    // Auditoria: apenas admin lê; ninguém escreve directamente
+    match /auditoria/{id} {
+      allow read:  if temPerfil(['admin','Super Admin']);
+      allow write: if false;
+    }
+
+    // Notificações: leitura geral autenticada, escrita por staff clínico
+    match /notifications/{id} {
+      allow read:  if autenticado();
+      allow write: if temPerfil(['medico','enfermagem','admin','Super Admin']);
+    }
+
+    // Bloqueia qualquer outra coleção por omissão
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

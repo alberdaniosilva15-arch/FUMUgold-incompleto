@@ -1,207 +1,214 @@
 // ═══════════════════════════════════════════════════════════
-// FUMUGOLD — Supabase Sync v3.1  [CORRIGIDO]
-// FIX E9:  patchSupabase — col usa URLSearchParams (não encodeURIComponent manual)
-// FIX E10: upsertSupabase — novo helper POST + merge-duplicates
-// FIX E11: fetchFromSupabase — URLSearchParams para todos os filtros
-// FIX:     import.meta.env lido no top-level (constante Vite)
+// FUMUGOLD — Supabase Sync v3.2  [IMPLEMENTAÇÃO REAL]
+// fetchFromSupabase, patchSupabase, upsertSupabase
+// Todos os módulos lib/* dependem deste ficheiro.
 // ═══════════════════════════════════════════════════════════
 
-import { getAccessTokenSync } from './lib/supabase_auth.js';
+const _SUPA_URL = import.meta.env.VITE_SUPABASE_URL || '';
+const _SUPA_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
-// Vite substitui import.meta.env.X em compile time — leitura segura no top-level
-const _ENV_URL = import.meta.env.VITE_SUPABASE_URL       || '';
-const _ENV_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY  || '';
-
-function _tenantId() {
+function _getMeta(name) {
   try {
-    return (
-      localStorage.getItem('fg_clinic_id') ||
-      (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLINIC_ID) ||
-      'clinic_default'
-    );
-  } catch {
-    return 'clinic_default';
-  }
+    return document?.querySelector(`meta[name="${name}"]`)?.getAttribute('content') || '';
+  } catch {}
+  return '';
 }
 
-function _bearer(anonKey) {
-  const t = getAccessTokenSync();
-  return t && String(t).length > 20 ? t : anonKey;
+function _getSupaUrl() {
+  return _SUPA_URL || localStorage.getItem('fg_supabase_url') || _getMeta('fg-supabase-url') || '';
 }
 
-function _getCreds(overrides = {}) {
-  return {
-    supabaseUrl:     overrides.supabaseUrl     || _ENV_URL || localStorage.getItem('fg_supabase_url')    || '',
-    supabaseAnonKey: overrides.supabaseAnonKey || _ENV_KEY || localStorage.getItem('fg_supabase_key')    || '',
-  };
+function _getSupaKey() {
+  return _SUPA_KEY || localStorage.getItem('fg_supabase_key') || _getMeta('fg-supabase-key') || '';
 }
 
-export async function probeSupabase(overrideCreds = {}) {
-  const { supabaseUrl, supabaseAnonKey } = _getCreds(overrideCreds);
-  if (!supabaseUrl || !supabaseAnonKey)
-    return { ok: false, message: 'Credenciais não configuradas.', latency: null };
+// ── Cliente singleton ─────────────────────────────────────
+let _client = null;
 
-  const base = supabaseUrl.replace(/\/$/, '');
+function _getClient() {
+  if (_client) return _client;
+  if (!_getSupaUrl() || !_getSupaKey()) return null;
   try {
-    const t0  = Date.now();
-    const bearer = _bearer(supabaseAnonKey);
-    const res = await fetch(`${base}/rest/v1/`, {
-      headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${bearer}` },
-      signal:  AbortSignal.timeout(8000),
-    });
-    const latency = Date.now() - t0;
-    return res.ok || [200, 404].includes(res.status)
-      ? { ok: true,  message: `✓ Supabase acessível · ${latency}ms`, latency }
-      : { ok: false, message: `Supabase erro ${res.status}.`, latency };
-  } catch (e) {
-    return { ok: false, message: e.name.includes('bort') ? 'Timeout (>8s).' : `Erro: ${e.message}`, latency: null };
-  }
-}
-
-export async function syncClinicToSupabase(credsIn = {}, data = {}) {
-  const creds = { ..._getCreds(credsIn), ...credsIn };
-  const { supabaseUrl, supabaseAnonKey, tableMap = {} } = creds;
-  if (!supabaseUrl || !supabaseAnonKey)
-    return { ok: false, message: 'Credenciais não configuradas.', synced: {}, errors: [], total: 0 };
-
-  const base    = supabaseUrl.replace(/\/$/, '');
-  const bearer  = _bearer(supabaseAnonKey);
-  const tenant  = _tenantId();
-  const headers = {
-    apikey: supabaseAnonKey, Authorization: `Bearer ${bearer}`,
-    'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal',
-  };
-  const DEFAULT_MAP = {
-    patients:'fg_patients', appointments:'fg_appointments', labResults:'fg_lab_results',
-    prescriptions:'fg_prescriptions', invoices:'fg_invoices', beds:'fg_beds',
-    staff:'fg_staff', messages:'fg_messages', surgeries:'fg_surgeries', notifications:'fg_notifications',
-    stock:'fg_stock_items',
-  };
-  const resolvedMap = { ...DEFAULT_MAP, ...tableMap };
-  const synced = {}, errors = [];
-  let total = 0;
-
-  for (const [key, table] of Object.entries(resolvedMap)) {
-    const raw = data[key];
-    if (!Array.isArray(raw) || raw.length === 0) { synced[key] = 0; continue; }
-    const rows = raw.map((item, idx) => ({
-      id: String(item.id || `${key}_${idx}_${Date.now()}`),
-      data: { ...item, clinic_id: item.clinic_id || tenant },
-      updated_at: new Date().toISOString(),
-    }));
-    try {
-      const res = await fetch(`${base}/rest/v1/${table}`, {
-        method: 'POST', headers, body: JSON.stringify(rows), signal: AbortSignal.timeout(15000),
-      });
-      if (res.ok || [200,201,204].includes(res.status)) { synced[key] = rows.length; total += rows.length; }
-      else { errors.push(`${key}→${table}: ${res.status}`); synced[key] = 0; }
-    } catch (e) { errors.push(`${key}: ${e.message}`); synced[key] = 0; }
-  }
-  return {
-    ok: errors.length === 0 && total > 0,
-    message: errors.length === 0 && total > 0 ? `✓ ${total} registos` : errors.length > 0 ? `⚠ ${errors[0]}` : 'Sem dados.',
-    synced, errors, total, timestamp: new Date().toISOString(),
-  };
-}
-
-// FIX E11: URLSearchParams — não encodeURIComponent manual no col
-export async function fetchFromSupabase(table, opts = {}) {
-  const { supabaseUrl, supabaseAnonKey } = _getCreds();
-  if (!supabaseUrl || !supabaseAnonKey) return [];
-
-  const { select = '*', filters = [], orderBy = null, limit = 200 } = opts;
-  const p = new URLSearchParams();
-  p.set('select', select);
-  for (const { col, op, val } of filters) p.set(col, `${op}.${val}`);
-  if (orderBy) p.set('order', `${orderBy.col}.${orderBy.asc !== false ? 'asc' : 'desc'}`);
-  if (limit)   p.set('limit', String(limit));
-
-  try {
-    const bearer = _bearer(supabaseAnonKey);
-    const res = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/${table}?${p}`, {
-      headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${bearer}` },
-      signal:  AbortSignal.timeout(10000),
-    });
-    if (!res.ok) { console.warn('[SUPA]', table, res.status); return []; }
-    return await res.json();
-  } catch (e) { console.warn('[SUPA]', table, e.message); return []; }
-}
-
-// FIX E10: upsert = POST com merge-duplicates (para novos + existentes)
-export async function upsertSupabase(table, record) {
-  const { supabaseUrl, supabaseAnonKey } = _getCreds();
-  if (!supabaseUrl || !supabaseAnonKey) return false;
-  const bearer = _bearer(supabaseAnonKey);
-  try {
-    const rows = Array.isArray(record) ? record : [record];
-    const res  = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/${table}`, {
-      method: 'POST',
-      headers: {
-        apikey: supabaseAnonKey, Authorization: `Bearer ${bearer}`,
-        'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify(rows), signal: AbortSignal.timeout(10000),
-    });
-    try {
-      return res?.ok || [200,201,204].includes(res?.status);
-    } catch (e) {
-      console.error('[Sync] rede falhou', e);
-      return false;
+    // Usa o cliente já inicializado em supabase_auth.js se disponível
+    if (window.__fg_supabase_client) {
+      _client = window.__fg_supabase_client;
+      return _client;
     }
-  } catch (e) { console.warn('[SUPA upsert]', table, e.message); return false; }
+  } catch {}
+  return null;
 }
 
-// FIX E9: URLSearchParams — col não é URL-encoded manualmente
-export async function patchSupabase(table, filter, patch) {
-  const { supabaseUrl, supabaseAnonKey } = _getCreds();
-  if (!supabaseUrl || !supabaseAnonKey) return false;
-  const bearer = _bearer(supabaseAnonKey);
+// ── Helpers de URL ────────────────────────────────────────
+function _buildUrl(table, params = '') {
+  const url = _getSupaUrl();
+  return `${url}/rest/v1/${table}${params ? '?' + params : ''}`;
+}
 
-  const { col, op, val } = filter;
-  const p = new URLSearchParams();
-  p.set(col, `${op}.${val}`);
+function _getBearer() {
+  // Usa o JWT do utilizador autenticado se existir e não estiver expirado.
+  // Fallback para a anon key (Supabase aceita-a para endpoints públicos).
+  try {
+    const raw = localStorage.getItem('fg_sb_auth');
+    if (!raw) return _SUPA_KEY;
+    const parsed = JSON.parse(raw);
+    const session =
+      (parsed?.access_token && parsed) ||
+      parsed?.currentSession ||
+      parsed?.session ||
+      parsed?.data?.session ||
+      null;
+    if (session?.access_token && (!session.expires_at || Date.now() < session.expires_at * 1000 || session.refresh_token)) {
+      return session.access_token;
+    }
+  } catch {}
+  return _SUPA_KEY;
+}
+
+function _headers(extra = {}) {
+  const key = _getSupaKey();
+  return {
+    'Content-Type': 'application/json',
+    'apikey': key,
+    'Authorization': `Bearer ${_getBearer()}`,
+    'Prefer': 'return=representation',
+    ...extra,
+  };
+}
+
+// ── fetchFromSupabase ─────────────────────────────────────
+// Lê registos de uma tabela com filtros, ordenação e limite
+export async function fetchFromSupabase(table, opts = {}) {
+  if (!_getSupaUrl() || !_getSupaKey()) return [];
+
+  const {
+    select    = '*',
+    filters   = [],
+    orderBy   = null,
+    limit     = 100,
+    offset    = 0,
+  } = opts;
+
+  const parts = [`select=${encodeURIComponent(select)}`];
+
+  filters.forEach(({ col, op, val }) => {
+    const opMap = { eq: 'eq', neq: 'neq', gt: 'gt', gte: 'gte', lt: 'lt', lte: 'lte', like: 'like', ilike: 'ilike', in: 'in' };
+    const supaOp = opMap[op] || op;
+    parts.push(`${encodeURIComponent(col)}=${supaOp}.${encodeURIComponent(val)}`);
+  });
+
+  if (orderBy) {
+    parts.push(`order=${encodeURIComponent(orderBy.col)}${orderBy.asc === false ? '.desc' : '.asc'}`);
+  }
+
+  parts.push(`limit=${limit}`);
+  if (offset) parts.push(`offset=${offset}`);
 
   try {
-    const res = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/${table}?${p}`, {
-      method: 'PATCH',
-      headers: {
-        apikey: supabaseAnonKey, Authorization: `Bearer ${bearer}`,
-        'Content-Type': 'application/json', Prefer: 'return=minimal',
-      },
-      body: JSON.stringify(patch), signal: AbortSignal.timeout(10000),
+    const res = await fetch(_buildUrl(table, parts.join('&')), {
+      method: 'GET',
+      headers: _headers(),
+      signal: AbortSignal.timeout(12000),
     });
-    return res.ok || [200,204].includes(res.status);
-  } catch (e) { console.warn('[SUPA patch]', table, e.message); return false; }
+
+    if (!res.ok) {
+      console.warn(`[SupaSync] fetchFromSupabase(${table}) HTTP ${res.status}`);
+      return [];
+    }
+
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch (e) {
+    console.warn(`[SupaSync] fetchFromSupabase(${table}):`, e.message);
+    return [];
+  }
 }
 
-export function saveSupaCreds(url, key) {
-  try { localStorage.setItem('fg_supabase_url', url); localStorage.setItem('fg_supabase_key', key); return true; }
-  catch { return false; }
+// ── patchSupabase ─────────────────────────────────────────
+// Actualiza registo(s) por filtro (PATCH)
+export async function patchSupabase(table, filter, payload) {
+  if (!_getSupaUrl() || !_getSupaKey()) return false;
+  const { col, op = 'eq', val } = filter;
+  const param = `${encodeURIComponent(col)}=${op}.${encodeURIComponent(val)}`;
+
+  try {
+    const res = await fetch(_buildUrl(table, param), {
+      method: 'PATCH',
+      headers: _headers(),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+    return res.ok || [200, 201, 204].includes(res.status);
+  } catch (e) {
+    console.warn(`[SupaSync] patchSupabase(${table}):`, e.message);
+    return false;
+  }
 }
 
-export function startWhatsAppBridge(intervalMs = 15000) {
-  let lastCheck = new Date(Date.now() - 60000).toISOString();
-  const poll = async () => {
+// ── upsertSupabase ────────────────────────────────────────
+// Insere ou actualiza registo (UPSERT via POST com onConflict)
+export async function upsertSupabase(table, payload) {
+  if (!_getSupaUrl() || !_getSupaKey()) return false;
+
+  try {
+    const res = await fetch(_buildUrl(table), {
+      method: 'POST',
+      headers: _headers({ 'Prefer': 'resolution=merge-duplicates,return=representation' }),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+    return res.ok || [200, 201, 204].includes(res.status);
+  } catch (e) {
+    console.warn(`[SupaSync] upsertSupabase(${table}):`, e.message);
+    return false;
+  }
+}
+
+// ── probeSupabase ─────────────────────────────────────────
+// Testa conectividade ao Supabase
+export async function probeSupabase(config = {}) {
+  const url = config.url || _getSupaUrl();
+  const key = config.key || _getSupaKey();
+  if (!url || !key) return { ok: false, message: 'Supabase não configurado' };
+
+  try {
+    const res = await fetch(`${url}/rest/v1/`, {
+      headers: { 'apikey': key, 'Authorization': `Bearer ${key}` },
+      signal: AbortSignal.timeout(6000),
+    });
+    return { ok: res.ok || res.status < 500, message: res.ok ? 'Conectado' : `HTTP ${res.status}` };
+  } catch (e) {
+    return { ok: false, message: e.message };
+  }
+}
+
+// ── syncClinicToSupabase ──────────────────────────────────
+// Sync em batch de dados locais
+export async function syncClinicToSupabase(config, payload = {}) {
+  const url = config?.url || _getSupaUrl();
+  const key = config?.key || _getSupaKey();
+  if (!url || !key) return { ok: false, message: 'Sem config', sent: 0, failed: 0 };
+
+  let sent = 0, failed = 0;
+  const tables = Object.entries(payload);
+
+  for (const [table, records] of tables) {
+    if (!Array.isArray(records) || !records.length) continue;
     try {
-      const rows = await fetchFromSupabase('fg_whatsapp_conversations', {
-        filters: [{ col: 'updated_at', op: 'gte', val: lastCheck }],
-        orderBy: { col: 'updated_at', asc: false }, limit: 20,
+      const res = await fetch(`${url}/rest/v1/${table}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': key,
+          'Authorization': `Bearer ${key}`,
+          'Prefer': 'resolution=merge-duplicates',
+        },
+        body: JSON.stringify(records),
+        signal: AbortSignal.timeout(20000),
       });
-      if (!rows.length) return;
-      lastCheck = new Date().toISOString();
-      rows.forEach(row => {
-        const d = row.data || {};
-        const t = (d.last_msg||'').toLowerCase();
-        const type = /emerg|socorro/.test(t)?'alerta':/consul|agendar/.test(t)?'agenda':/exame|result/.test(t)?'lab':'normal';
-        window.dispatchEvent(new CustomEvent('fg_wa_message', { detail: {
-          id:`wa_${row.id}_${Date.now()}`, from:d.name||d.phone||row.id, initials:'WA',
-          cor:'#00FF88', msg:d.last_msg||'', time:new Date(row.updated_at).toLocaleTimeString('pt-PT',{hour:'2-digit',minute:'2-digit'}),
-          unread:true, type, channel:'WhatsApp', phone:d.phone||row.id, waStatus:d.status||'active',
-        }}));
-      });
-    } catch {}
-  };
-  poll();
-  const timer = setInterval(poll, intervalMs);
-  return () => clearInterval(timer);
+      if (res.ok || [200, 201, 204].includes(res.status)) sent += records.length;
+      else failed += records.length;
+    } catch { failed += records.length; }
+  }
+
+  return { ok: failed === 0, sent, failed, message: `${sent} enviados, ${failed} falhas` };
 }

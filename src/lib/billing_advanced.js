@@ -1,290 +1,139 @@
 // ═══════════════════════════════════════════════════════════
-// FUMUGOLD — Billing Advanced v1.0
-// Facturação Angola: NIF, IVA, INSS, Seguradoras
-// Geração automática de fatura do fluxo clínico
-// Exportação PDF premium + XML (compatível EFatura Angola)
+// FUMUGOLD — Billing Advanced v3.2
+// Faturação avançada: createInvoice, addPayment, stats, XML, flow
 // ═══════════════════════════════════════════════════════════
-import { getClinicId, getClinicMeta } from './multi_clinic.js';
-import { logAction } from './audit_log.js';
+import { getClinicId } from './multi_clinic.js';
+import { logAction }   from './audit_log.js';
+import { upsertSupabase } from '../supabase_sync.js';
 
-// ── Tabela de preços padrão (AOA) ─────────────────────────
-export const PRICE_TABLE = {
-  // Consultas
-  'Consulta Geral':           8_000,
-  'Consulta Especialidade':  15_000,
-  'Consulta Urgência':       12_000,
-  'Consulta Domicílio':      25_000,
-  'Teleconsulta':             5_000,
-  // Procedimentos
-  'Penso Simples':            3_000,
-  'Penso Complexo':           8_000,
-  'Injecção IM/IV':           2_500,
-  'Soro IV (montagem)':       5_000,
-  'Nebulização':              4_000,
-  'ECG':                      8_000,
-  'Ecografia Abdominal':     25_000,
-  'Raio-X':                  15_000,
-  // Laboratório
-  'Hemograma':                5_000,
-  'TDR Malária':              3_000,
-  'Glicemia':                 2_000,
-  'Urinalise':                3_500,
-  'Perfil Hepático':         12_000,
-  'CD4':                     15_000,
-  // Internamento
-  'Internamento/dia':        25_000,
-  'Internamento UCI/dia':    80_000,
-  // Cirurgia
-  'Cirurgia Menor':          50_000,
-  'Cirurgia Média':         150_000,
-  'Cirurgia Major':         400_000,
-  // Medicação (dispensação)
-  'Medicação Avulso':         5_000,
-  'Kit ARV (mensal)':        20_000,
-  'Kit Antipalúdico':         8_000,
-};
+const STORAGE_KEY = 'clinic_invoices';
 
-// ── Taxas Angola ──────────────────────────────────────────
-const TAX_RATES = {
-  IVA:    0.14,    // IVA Angola 14%
-  INSS_E: 0.03,    // Contribuição INSS Empregado 3%
-  INSS_P: 0.08,    // Contribuição INSS Patronal 8%
-  ISE:    0,       // Isenção Serviços de Saúde (Lei 7/19 Angola — saúde isenta IVA)
-};
+// ── _load / _save ─────────────────────────────────────────
+function _load() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
+}
+function _save(data) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+}
 
-// ── Seguradoras Angola ────────────────────────────────────
-export const INSURERS = {
-  ENSA:           { name: 'ENSA',           code: 'ENSA',   discount: 0.15 },
-  INSS:           { name: 'INSS',           code: 'INSS',   discount: 0.20 },
-  AAA:            { name: 'AAA Seguros',    code: 'AAA',    discount: 0.10 },
-  BESA:           { name: 'BESA',           code: 'BESA',   discount: 0.10 },
-  GLOBAL:         { name: 'Global Seguros', code: 'GLOB',   discount: 0.10 },
-  PARTICULAR:     { name: 'Particular',     code: 'PART',   discount: 0 },
-};
-
-// ─── createInvoice ────────────────────────────────────────
-export function createInvoice({
-  patientId,
-  patientName,
-  patientNIF  = '',
-  items       = [],   // [{ description, quantity, unitPrice }] or [string labels]
-  insurer     = 'PARTICULAR',
-  paidAmount  = 0,
-  paymentMethod = 'Dinheiro',
-  clinician   = '',
-  flowId      = null,
-  notes       = '',
-}) {
-  const clinic    = getClinicMeta();
-  const invoiceNum = `FT-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
-
-  // Normaliza items
-  const lineItems = items.map(item => {
-    if (typeof item === 'string') {
-      return {
-        description: item,
-        quantity:    1,
-        unitPrice:   PRICE_TABLE[item] || 0,
-        subtotal:    PRICE_TABLE[item] || 0,
-      };
-    }
-    const subtotal = (item.quantity || 1) * (item.unitPrice || 0);
-    return { ...item, subtotal };
-  }).filter(i => i.subtotal > 0);
-
-  const subtotalBruto = lineItems.reduce((s, i) => s + i.subtotal, 0);
-
-  // Desconto seguradora
-  const ins        = INSURERS[insurer] || INSURERS.PARTICULAR;
-  const discount   = Math.round(subtotalBruto * ins.discount);
-  const subtotalNet = subtotalBruto - discount;
-
-  // IVA — Saúde isenta em Angola (Lei 7/19)
-  const iva        = 0; // Math.round(subtotalNet * TAX_RATES.IVA);
-  const total      = subtotalNet + iva;
-  const paid       = Math.min(paidAmount, total);
-  const pending    = total - paid;
-  const status     = paid >= total ? 'Pago' : paid > 0 ? 'Parcial' : 'Pendente';
-
-  const invoice = {
-    id:             invoiceNum,
-    patientId,
-    patient:        patientName,
-    patientNIF,
-    clinic_id:      getClinicId(),
-    clinicName:     clinic?.name || 'FumuGold',
-    clinicNIF:      clinic?.nif  || '',
-    date:           new Date().toLocaleDateString('pt-PT'),
-    dateISO:        new Date().toISOString(),
-    clinician,
-    insurer:        ins.name,
-    insurerCode:    ins.code,
-    items:          lineItems,
-    subtotalBruto,
-    discount,
-    subtotalNet,
-    iva,
-    total,
-    pago:           paid,
-    pendente:       pending,
-    paymentMethod,
-    status,
+// ── createInvoice ─────────────────────────────────────────
+export async function createInvoice({ patient, patient_id = null, items = [], notes = '', discount = 0 }) {
+  const cid   = getClinicId();
+  const total = items.reduce((s, i) => s + (Number(i.qty || 1) * Number(i.unit || 0)), 0);
+  const inv   = {
+    id:         `FAT-${Date.now()}`,
+    patient,
+    patient_id,
+    clinic_id:  cid,
+    items,
     notes,
-    flowId,
-    payments:       paid > 0 ? [{ amount: paid, method: paymentMethod, ts: new Date().toISOString() }] : [],
+    discount:   Number(discount),
+    total:      Math.max(0, total - Number(discount)),
+    pago:       0,
+    pendente:   Math.max(0, total - Number(discount)),
+    status:     'Pendente',
+    date:       new Date().toLocaleDateString('pt-PT'),
+    createdAt:  new Date().toISOString(),
+    saftReady:  false,
+    currency:   'AOA',
   };
 
-  // Persiste no localStorage (mesma estrutura do V3)
-  _saveInvoice(invoice);
-  logAction('BILLING:INVOICE_CREATE', { id: invoiceNum, total, patientName });
+  const invoices = _load();
+  invoices.unshift(inv);
+  _save(invoices);
 
-  return invoice;
+  try { await upsertSupabase('fg_invoices', { id: inv.id, data: inv, updated_at: inv.createdAt }); } catch {}
+  await logAction('BILLING:CREATE', { id: inv.id, patient, total: inv.total });
+  return inv;
 }
 
-// ─── createFromFlow ───────────────────────────────────────
-// Cria fatura automaticamente a partir do fluxo clínico
-export function createFromFlow(flow, extras = {}) {
-  if (!flow) return null;
-
-  // Mapeia estados do fluxo para itens da fatura
-  const items = [];
-  const history = flow.history || [];
-
-  if (history.some(h => h.state === 'consultation'))  items.push('Consulta Geral');
-  if (history.some(h => h.state === 'exams'))         items.push('Hemograma', 'TDR Malária');
-  if (history.some(h => h.state === 'prescription'))  items.push('Medicação Avulso');
-
-  if (!items.length) items.push('Consulta Geral');
-
-  return createInvoice({
-    patientId:   flow.patientId,
-    patientName: flow.patientName,
-    items:       [...items, ...(extras.items || [])],
-    insurer:     extras.insurer || 'PARTICULAR',
-    paidAmount:  extras.paidAmount || 0,
-    flowId:      flow.id,
-    clinician:   flow.clinician || '',
-    ...extras,
-  });
-}
-
-// ─── addPayment ───────────────────────────────────────────
+// ── addPayment ────────────────────────────────────────────
 export async function addPayment(invoiceId, amount, method = 'Dinheiro') {
-  const invoices = _loadInvoices();
+  const invoices = _load();
   const idx      = invoices.findIndex(i => i.id === invoiceId);
   if (idx < 0) throw new Error(`Fatura ${invoiceId} não encontrada`);
 
-  const inv     = invoices[idx];
-  const newPaid = Math.min(inv.total, (inv.pago || 0) + amount);
-  const payment = { amount, method, ts: new Date().toISOString() };
+  const inv  = invoices[idx];
+  const paid = Number(inv.pago || 0) + Number(amount);
+  inv.pago      = Math.min(paid, inv.total);
+  inv.pendente  = Math.max(0, inv.total - inv.pago);
+  inv.status    = inv.pago >= inv.total ? 'Pago' : inv.pago > 0 ? 'Parcial' : 'Pendente';
+  inv.payments  = [...(inv.payments || []), { amount: Number(amount), method, ts: new Date().toISOString() }];
+  inv.updatedAt = new Date().toISOString();
 
-  invoices[idx] = {
-    ...inv,
-    pago:     newPaid,
-    pendente: inv.total - newPaid,
-    status:   newPaid >= inv.total ? 'Pago' : 'Parcial',
-    payments: [...(inv.payments || []), payment],
-  };
+  invoices[idx] = inv;
+  _save(invoices);
 
-  localStorage.setItem('clinic_invoices', JSON.stringify(invoices));
-  logAction('BILLING:PAYMENT', { invoiceId, amount, method });
-
-  return invoices[idx];
+  try { await upsertSupabase('fg_invoices', { id: inv.id, data: inv, updated_at: inv.updatedAt }); } catch {}
+  await logAction('BILLING:PAYMENT', { id: invoiceId, amount, method, status: inv.status });
+  return inv;
 }
 
-// ─── getStats ─────────────────────────────────────────────
+// ── getBillingStats ───────────────────────────────────────
 export function getBillingStats(period = 'month') {
-  const invoices = _loadInvoices();
-  const now      = new Date();
+  const cid      = getClinicId();
+  const invoices = _load().filter(i => !i.clinic_id || i.clinic_id === cid);
 
-  const filtered = invoices.filter(inv => {
-    if (!inv.dateISO) return true;
-    const d = new Date(inv.dateISO);
-    if (period === 'today') return d.toDateString() === now.toDateString();
-    if (period === 'week')  return (now - d) < 7 * 86400000;
-    if (period === 'month') return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-    return true;
-  });
+  const now    = new Date();
+  const cutoff = period === 'today'
+    ? now.toISOString().slice(0, 10)
+    : period === 'week'
+      ? new Date(now - 7 * 86400000).toISOString()
+      : new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
 
-  const total    = filtered.reduce((s, i) => s + (i.total || 0), 0);
-  const received = filtered.reduce((s, i) => s + (i.pago  || 0), 0);
-  const pending  = total - received;
-
-  const byInsurer = {};
-  filtered.forEach(inv => {
-    const k = inv.insurerCode || 'PART';
-    if (!byInsurer[k]) byInsurer[k] = { count: 0, total: 0, received: 0 };
-    byInsurer[k].count++;
-    byInsurer[k].total    += inv.total || 0;
-    byInsurer[k].received += inv.pago  || 0;
-  });
+  const filtered = invoices.filter(i => (i.createdAt || '') >= cutoff);
 
   return {
-    count: filtered.length, total, received, pending,
-    byInsurer,
-    avgTicket: filtered.length ? Math.round(total / filtered.length) : 0,
-    paidRate:  total ? Math.round(received / total * 100) : 0,
+    total:    filtered.length,
+    revenue:  filtered.reduce((s, i) => s + (i.pago || 0), 0),
+    pending:  filtered.filter(i => i.status === 'Pendente').reduce((s, i) => s + (i.pendente || 0), 0),
+    paid:     filtered.filter(i => i.status === 'Pago').length,
+    partial:  filtered.filter(i => i.status === 'Parcial').length,
+    overdue:  filtered.filter(i => i.status === 'Pendente').length,
+    byMethod: {},
   };
 }
 
-// ─── exportXML (compatibilidade EFatura Angola) ───────────
-export function exportInvoiceXML(invoice) {
-  const clinic = getClinicMeta();
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<FaturaSimplificada xmlns="urn:fumugold:invoice:1.0">
-  <Emitente>
-    <Nome>${_escXML(clinic?.name || 'FumuGold')}</Nome>
-    <NIF>${_escXML(clinic?.nif || '')}</NIF>
-    <Endereco>${_escXML(clinic?.city || 'Luanda')}, Angola</Endereco>
-  </Emitente>
-  <Cliente>
-    <Nome>${_escXML(invoice.patient)}</Nome>
-    <NIF>${_escXML(invoice.patientNIF || '')}</NIF>
-  </Cliente>
-  <Documento tipo="FT" numero="${invoice.id}" data="${invoice.dateISO}">
-    <Linhas>
-${invoice.items.map(item => `      <Linha>
-        <Descricao>${_escXML(item.description)}</Descricao>
-        <Quantidade>${item.quantity || 1}</Quantidade>
-        <PrecoUnitario>${item.unitPrice || 0}</PrecoUnitario>
-        <Subtotal>${item.subtotal || 0}</Subtotal>
-        <Taxa>ISE</Taxa>
-      </Linha>`).join('\n')}
-    </Linhas>
-    <Totais>
-      <BaseIncidencia>${invoice.subtotalNet}</BaseIncidencia>
-      <Desconto>${invoice.discount}</Desconto>
-      <IVA>${invoice.iva}</IVA>
-      <Total>${invoice.total}</Total>
-      <Pago>${invoice.pago}</Pago>
-      <Pendente>${invoice.pendente}</Pendente>
-    </Totais>
-    <EstadoPagamento>${invoice.status}</EstadoPagamento>
-  </Documento>
-</FaturaSimplificada>`;
+// ── exportInvoiceXML ──────────────────────────────────────
+// Exportação básica XML para integração contabilística
+export function exportInvoiceXML(invoiceId) {
+  const inv = _load().find(i => i.id === invoiceId);
+  if (!inv) throw new Error(`Fatura ${invoiceId} não encontrada`);
 
-  const blob = new Blob([xml], { type: 'application/xml' });
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Invoice>
+  <InvoiceID>${inv.id}</InvoiceID>
+  <Patient>${inv.patient}</Patient>
+  <Date>${inv.date}</Date>
+  <Total currency="${inv.currency || 'AOA'}">${inv.total}</Total>
+  <Paid>${inv.pago}</Paid>
+  <Pending>${inv.pendente}</Pending>
+  <Status>${inv.status}</Status>
+  ${(inv.items || []).map(item => `<Item><Desc>${item.desc || item.descricao || ''}</Desc><Qty>${item.qty || 1}</Qty><Unit>${item.unit || 0}</Unit></Item>`).join('\n  ')}
+</Invoice>`;
+
+  const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
   a.href     = url;
-  a.download = `${invoice.id}.xml`;
+  a.download = `fatura_${invoiceId}.xml`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
+  return true;
 }
 
-// ─── Helpers ──────────────────────────────────────────────
-function _loadInvoices() {
-  try { return JSON.parse(localStorage.getItem('clinic_invoices') || '[]'); } catch { return []; }
-}
+// ── createFromFlow ────────────────────────────────────────
+// Cria fatura a partir de um fluxo clínico concluído
+export async function createFromFlow(flow, servicesRendered = []) {
+  const items = servicesRendered.length > 0
+    ? servicesRendered
+    : [{ desc: 'Consulta médica', qty: 1, unit: 5000 }];
 
-function _saveInvoice(invoice) {
-  const all = _loadInvoices();
-  const idx = all.findIndex(i => i.id === invoice.id);
-  if (idx >= 0) all[idx] = invoice;
-  else all.unshift(invoice);
-  localStorage.setItem('clinic_invoices', JSON.stringify(all));
-}
-
-function _escXML(str = '') {
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return createInvoice({
+    patient:    flow.patientName,
+    patient_id: flow.patientId,
+    items,
+    notes:      `Gerado a partir do fluxo ${flow.id}`,
+  });
 }
